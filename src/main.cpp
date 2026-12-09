@@ -1,185 +1,139 @@
 #include <Arduino.h>
-#include <WiFi.h>
-#include <WebServer.h>
+#include <Wire.h>
+#include <math.h>
 
-// ================= KONFIGURASI WI-FI AP =================
-const char* AP_SSID = "SBR-Kelompok";
-const char* AP_PASS = "12345678";
-WebServer server(80);
+// Pinout I2C sesuai konfigurasi rangkaian
+const int SDA_PIN = 13;
+const int SCL_PIN = 14;
+const uint8_t MPU_ADDR = 0x68;
 
-// ================= PIN DRIVER L298N =================
-const int IN1 = 27; // Motor Kiri A
-const int IN2 = 26; // Motor Kiri B
-const int IN3 = 25; // Motor Kanan A
-const int IN4 = 33; // Motor Kanan B
+// Offset kalibrasi awal (diisi otomatis saat startup)
+float gyroX_offset = 0.0;
+float gyroY_offset = 0.0;
+float pitchAccel_offset = 0.0;
 
-// ================= BATAS AMAN MOTOR KUNING (BATERAI 3S) =================
-const int PWM_MAX_LIMIT = 165; // Batas aman (~65% dari 255)
-int pwmDeadzone = 65;          // PWM minimal agar roda mulai bergerak (bisa dituning di web)
-int manualSpeed = 120;         // Kecepatan uji gerak manual
+// Sudut & waktu loop
+float pitchAngle = 0.0;
+unsigned long lastMicros = 0;
 
-// ================= VARIABEL KONTROL & TUNING (UNTUK TAHAP 3) =================
-String currentCmd = "STOP";
-float targetOffset = 0.0;      // Offset sudut untuk maju/mundur saat mode balancing
-float turnOffset = 0.0;        // Selisih kiri/kanan saat belok
-
-float Kp = 18.0;
-float Ki = 0.0;
-float Kd = 0.8;
-float setpoint = 0.0;
-
-// ================= FUNGSI PENGGERAK MOTOR =================
-void setMotor(int pinA, int pinB, int speed) {
-  if (speed == 0) {
-    analogWrite(pinA, 0);
-    analogWrite(pinB, 0);
-    return;
-  }
-
-  // Terapkan kompensasi deadzone & batasi PWM maksimum
-  int absSpeed = abs(speed);
-  absSpeed = constrain(absSpeed, pwmDeadzone, PWM_MAX_LIMIT);
-
-  if (speed > 0) {
-    analogWrite(pinA, absSpeed);
-    analogWrite(pinB, 0);
-  } else {
-    analogWrite(pinA, 0);
-    analogWrite(pinB, absSpeed);
-  }
+void writeMPU(uint8_t reg, uint8_t val) {
+  Wire.beginTransmission(MPU_ADDR);
+  Wire.write(reg);
+  Wire.write(val);
+  Wire.endTransmission(true);
 }
 
-void driveRobot(int leftSpeed, int rightSpeed) {
-  setMotor(IN1, IN2, leftSpeed);
-  setMotor(IN3, IN4, rightSpeed);
+bool readRawMPU(int16_t &ax, int16_t &ay, int16_t &az, int16_t &gx, int16_t &gy, int16_t &gz) {
+  Wire.beginTransmission(MPU_ADDR);
+  Wire.write(0x3B); // Mulai baca dari ACCEL_XOUT_H
+  if (Wire.endTransmission(false) != 0) {
+    return false;
+  }
+
+  uint8_t bytesReceived = Wire.requestFrom(MPU_ADDR, (uint8_t)14, (uint8_t)true);
+  if (bytesReceived != 14) {
+    return false;
+  }
+
+  ax = (Wire.read() << 8) | Wire.read();
+  ay = (Wire.read() << 8) | Wire.read();
+  az = (Wire.read() << 8) | Wire.read();
+  Wire.read(); Wire.read(); // Lewati suhu (TEMP_OUT_H/L)
+  gx = (Wire.read() << 8) | Wire.read();
+  gy = (Wire.read() << 8) | Wire.read();
+  gz = (Wire.read() << 8) | Wire.read();
+  return true;
 }
 
-// ================= HALAMAN WEB KONTROL =================
-const char HTML_PAGE[] PROGMEM = R"rawliteral(
-<!DOCTYPE html>
-<html>
-<head>
-  <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
-  <title>SBR Controller</title>
-  <style>
-    body { font-family: Arial, sans-serif; text-align: center; background: #121212; color: #eee; margin: 0; padding: 15px; }
-    h2 { margin-bottom: 8px; color: #4fc3f7; }
-    .card { background: #1e1e1e; border-radius: 12px; padding: 14px; margin: 10px auto; max-width: 360px; }
-    .dpad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; max-width: 260px; margin: 10px auto; }
-    button { padding: 18px 10px; font-size: 16px; font-weight: bold; border: none; border-radius: 10px; background: #2979ff; color: white; touch-action: manipulation; }
-    button:active { background: #004ecb; }
-    .stop { background: #e53935; }
-    .row { display: flex; justify-content: space-between; align-items: center; margin: 8px 0; font-size: 14px; }
-    input[type=range] { width: 55%; }
-    input[type=number] { width: 70px; padding: 4px; border-radius: 6px; border: 1px solid #555; background: #2c2c2c; color: #fff; }
-  </style>
-</head>
-<body>
-  <h2>Self-Balancing Remote</h2>
-  <div class="card">
-    <div id="status">Status: STOP</div>
-    <div class="dpad">
-      <div></div>
-      <button onmousedown="sendCmd('MAJU')" onmouseup="sendCmd('STOP')" ontouchstart="sendCmd('MAJU')" ontouchend="sendCmd('STOP')">MAJU</button>
-      <div></div>
-      <button onmousedown="sendCmd('KIRI')" onmouseup="sendCmd('STOP')" ontouchstart="sendCmd('KIRI')" ontouchend="sendCmd('STOP')">KIRI</button>
-      <button class="stop" onclick="sendCmd('STOP')">STOP</button>
-      <button onmousedown="sendCmd('KANAN')" onmouseup="sendCmd('STOP')" ontouchstart="sendCmd('KANAN')" ontouchend="sendCmd('STOP')">KANAN</button>
-      <div></div>
-      <button onmousedown="sendCmd('MUNDUR')" onmouseup="sendCmd('STOP')" ontouchstart="sendCmd('MUNDUR')" ontouchend="sendCmd('STOP')">MUNDUR</button>
-      <div></div>
-    </div>
-  </div>
+float calcPitchFromAccel(int16_t ax, int16_t ay, int16_t az) {
+  // Sudut pitch (derajat) berdasarkan percepatan gravitasi
+  float fx = (float)ax;
+  float fy = (float)ay;
+  float fz = (float)az;
+  return atan2(-fx, sqrt(fy * fy + fz * fz)) * 180.0 / PI;
+}
 
-  <div class="card">
-    <div class="row">
-      <span>Speed Tes: <b id="vSpd">50</b></span>
-      <input type="range" min="0" max="165" value="50" oninput="vSpd.innerText=this.value; updateParam('spd', this.value)">
-    </div>
-    <div class="row">
-      <span>Deadzone: <b id="vDz">65</b></span>
-      <input type="range" min="0" max="120" value="65" oninput="vDz.innerText=this.value; updateParam('dz', this.value)">
-    </div>
-  </div>
+void calibrateMPU() {
+  const int samples = 500;
+  long sumGx = 0, sumGy = 0;
+  float sumPitchAcc = 0.0;
+  int validCount = 0;
 
-  <div class="card">
-    <div style="margin-bottom:6px; color:#aaa;">Tuning PID (Siap untuk Tahap 3)</div>
-    <div class="row"><span>Setpoint</span><input type="number" step="0.1" value="0.0" onchange="updateParam('sp', this.value)"></div>
-    <div class="row"><span>Kp</span><input type="number" step="0.5" value="18.0" onchange="updateParam('kp', this.value)"></div>
-    <div class="row"><span>Ki</span><input type="number" step="0.1" value="0.0" onchange="updateParam('ki', this.value)"></div>
-    <div class="row"><span>Kd</span><input type="number" step="0.05" value="0.8" onchange="updateParam('kd', this.value)"></div>
-  </div>
-
-  <script>
-    function sendCmd(c) {
-      document.getElementById('status').innerText = 'Status: ' + c;
-      fetch('/cmd?dir=' + c);
+  Serial.println("Kalibrasi MPU6050... jaga sensor tetap diam!");
+  for (int i = 0; i < samples; i++) {
+    int16_t ax, ay, az, gx, gy, gz;
+    if (readRawMPU(ax, ay, az, gx, gy, gz)) {
+      sumGx += gx;
+      sumGy += gy;
+      sumPitchAcc += calcPitchFromAccel(ax, ay, az);
+      validCount++;
     }
-    function updateParam(k, v) {
-      fetch('/set?' + k + '=' + v);
-    }
-  </script>
-</body>
-</html>
-)rawliteral";
-
-// ================= HANDLER HTTP =================
-void handleRoot() {
-  server.send_P(200, "text/html", HTML_PAGE);
-}
-
-void handleCmd() {
-  if (server.hasArg("dir")) {
-    currentCmd = server.arg("dir");
+    delay(3);
   }
-  server.send(200, "text/plain", "OK");
-}
 
-void handleSet() {
-  if (server.hasArg("spd")) manualSpeed = server.arg("spd").toInt();
-  if (server.hasArg("dz"))  pwmDeadzone = server.arg("dz").toInt();
-  if (server.hasArg("sp"))  setpoint = server.arg("sp").toFloat();
-  if (server.hasArg("kp"))  Kp = server.arg("kp").toFloat();
-  if (server.hasArg("ki"))  Ki = server.arg("ki").toFloat();
-  if (server.hasArg("kd"))  Kd = server.arg("kd").toFloat();
-  server.send(200, "text/plain", "OK");
+  if (validCount > 0) {
+    gyroX_offset = (sumGx / (float)validCount) / 131.0; // LSB sensitivity +/-250 dps = 131
+    gyroY_offset = (sumGy / (float)validCount) / 131.0;
+    pitchAccel_offset = sumPitchAcc / (float)validCount;
+    pitchAngle = 0.0;
+  }
+
+  Serial.print("Kalibrasi selesai. GyroX_off=");
+  Serial.print(gyroX_offset, 3);
+  Serial.print(" deg/s | Pitch_off=");
+  Serial.println(pitchAccel_offset, 2);
 }
 
 void setup() {
   Serial.begin(115200);
   delay(1000);
 
-  pinMode(IN1, OUTPUT);
-  pinMode(IN2, OUTPUT);
-  pinMode(IN3, OUTPUT);
-  pinMode(IN4, OUTPUT);
-  driveRobot(0, 0);
+  Wire.begin(SDA_PIN, SCL_PIN);
+  Wire.setClock(400000); // Fast mode I2C 400 kHz
 
-  WiFi.softAP(AP_SSID, AP_PASS);
-  Serial.print("AP Aktif! Hubungkan HP ke WiFi: ");
-  Serial.println(AP_SSID);
-  Serial.print("Buka browser di HP ke: http://");
-  Serial.println(WiFi.softAPIP());
+  // Bangunkan MPU-6050 dari mode sleep (PWR_MGMT_1 = 0x6B)
+  writeMPU(0x6B, 0x00);
+  delay(100);
 
-  server.on("/", handleRoot);
-  server.on("/cmd", handleCmd);
-  server.on("/set", handleSet);
-  server.begin();
+  // Cek koneksi I2C
+  int16_t ax, ay, az, gx, gy, gz;
+  if (!readRawMPU(ax, ay, az, gx, gy, gz)) {
+    Serial.println("MPU6050 tidak terdeteksi! Cek wiring VCC(3V3), GND, SDA(13), SCL(14).");
+    while (true) {
+      delay(1000);
+    }
+  }
+
+  calibrateMPU();
+  lastMicros = micros();
 }
 
 void loop() {
-  server.handleClient();
-
-  // Eksekusi gerak non-blocking (tanpa delay)
-  if (currentCmd == "MAJU") {
-    driveRobot(manualSpeed, manualSpeed);
-  } else if (currentCmd == "MUNDUR") {
-    driveRobot(-manualSpeed, -manualSpeed);
-  } else if (currentCmd == "KIRI") {
-    driveRobot(-manualSpeed, manualSpeed);
-  } else if (currentCmd == "KANAN") {
-    driveRobot(manualSpeed, -manualSpeed);
-  } else {
-    driveRobot(0, 0);
+  unsigned long nowMicros = micros();
+  float dt = (nowMicros - lastMicros) / 1000000.0;
+  if (dt <= 0.0 || dt > 0.1) {
+    dt = 0.01;
   }
+  lastMicros = nowMicros;
+
+  int16_t ax, ay, az, gx, gy, gz;
+  if (!readRawMPU(ax, ay, az, gx, gy, gz)) {
+    Serial.println("Gagal membaca data I2C");
+    delay(20);
+    return;
+  }
+
+  float pitchAcc = calcPitchFromAccel(ax, ay, az) - pitchAccel_offset;
+  float gyroRateY = ((float)gy / 131.0) - gyroY_offset;
+
+  // Complementary filter (0.98 gyro + 0.02 accelerometer)
+  pitchAngle = 0.98 * (pitchAngle + gyroRateY * dt) + 0.02 * pitchAcc;
+
+  // Format rapi untuk Serial Monitor & Serial Plotter
+  Serial.print("Pitch_Accel:");
+  Serial.print(pitchAcc, 2);
+  Serial.print("\tPitch_Filtered:");
+  Serial.println(pitchAngle, 2);
+
+  delay(10);
 }
