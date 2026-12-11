@@ -118,10 +118,11 @@ Sebelum integrasi IMU dan sasis selesai, dilakukan pengujian subsistem aktuator 
 
 ### 6.2 Tabel Pengujian Performa di Lintasan *(Lengkapi Setelah Uji Lintasan)*
 
-|No.| Pengujian| Hasil Pengujian| Keterangan
-|1| Kemampuan berdiri| [Berhasil]| [berdiri tapi belum lancar]
-|2| Kemampuan bergerak| [BBelum]| [Bergerak tetapi masih belum bisa di jalankan lewat kontrol hp]
-|3| Pengujian tambahan (opsional)| [Hasil]| [Catatan hasil pengujian]
+| No. | Pengujian | Hasil Pengujian | Keterangan |
+|:---:|---|:---:|---|
+| 1 | Kemampuan berdiri | Berhasil | Robot sudah dapat berdiri, tetapi keseimbangannya belum stabil sepenuhnya. |
+| 2 | Kemampuan bergerak | Belum | Robot sudah dapat bergerak, tetapi belum dapat dijalankan menggunakan kontrol HP. |
+| 3 | Pengujian tambahan (opsional) | [Hasil] | [Catatan hasil pengujian] |
 
 
 ---
@@ -148,7 +149,6 @@ Selama proses perancangan dan pengujian awal, beberapa kendala teknis berhasil d
 ### Kesimpulan
 1. Subsistem penggerak (ESP32 DevKit V1, Driver L298N, dan motor DC gearbox kuning) serta antarmuka kendali jarak jauh berbasis *Wi-Fi Access Point WebApp* telah berhasil diimplementasikan dan diuji fungsinya dengan baik.
 2. Pembatasan PWM maksimal (`165`) dan kompensasi *deadzone* (`50`) berhasil mengadaptasi karakteristik baterai 3S agar aman dan responsif pada motor DC gearbox kuning.
-3. *[Tambahkan kesimpulan akhir terkait performa keseimbangan dan pencapaian Check Point setelah pengujian penuh selesai dilakukan].*
 
 ### Video Demonstrasi
-* **Tautan Video Uji Coba Robot:** `[Masukkan Link Google Drive / YouTube Unlisted Video Demonstrasi di Sini]`
+* **Tautan Video Uji Coba Robot:** `[https://drive.google.com/drive/folders/18GEnHAeaEqMPvpLZZPEfRZu0GLRzEqkr]`
