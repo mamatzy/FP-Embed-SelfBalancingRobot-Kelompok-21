@@ -14,19 +14,33 @@ const int SDA_PIN = 13;
 const int SCL_PIN = 14;
 const uint8_t MPU_ADDR = 0x68;
 
-const int IN1 = 27; // Motor Kiri A
-const int IN2 = 26; // Motor Kiri B
-const int IN3 = 25; // Motor Kanan A
-const int IN4 = 33; // Motor Kanan B
+const int IN1 = 26; // Motor Kiri A
+const int IN2 = 27; // Motor Kiri B
+const int IN3 = 33; // Motor Kanan A
+const int IN4 = 25; // Motor Kanan B
 
-// ================= PARAMETER MOTOR & KEAMANAN =================
+const int MOTOR_PINS[4] = {IN1, IN2, IN3, IN4};
+const uint8_t PWM_RES = 8; // Resolusi 8-bit (0-255)
+
+// ================= PARAMETER MOTOR, KICKSTART & KEAMANAN =================
 const int PWM_MAX_LIMIT = 165;       // Batas aman motor kuning dengan baterai 3S
 const float FALL_ANGLE_LIMIT = 45.0; // Cut-off jika miring > 45 derajat
-int pwmDeadzone = 50;
+
+int pwmFreq = 100;           // Frekuensi PWM awal (Hz)
+int pwmDeadzone = 18;        // Deadzone kinetis (setelah roda bergerak)
+int kickPwm = 55;            // Kekuatan hentakan awal untuk memecah gesekan statis
+int kickMs = 15;             // Durasi hentakan awal (ms)
+float angleDeadband = 0.25;  // Deadband sudut (derajat) di sekitar setpoint
 int manualSpeed = 120;
 
 int8_t leftDir = 1;  // 1 = normal, -1 = terbalik
 int8_t rightDir = 1; // 1 = normal, -1 = terbalik
+
+// Status arah & timer kickstart masing-masing roda
+int8_t lastDirL = 0;
+int8_t lastDirR = 0;
+unsigned long kickEndL = 0;
+unsigned long kickEndR = 0;
 
 // ================= KALIBRASI & FILTER IMU =================
 float gyroX_offset = 0.0;
@@ -34,16 +48,19 @@ float gyroY_offset = 0.0;
 float pitchAccel_offset = 0.0;
 float pitchAcc = 0.0;
 float pitchFiltered = 0.0;
-int8_t gyroSign = 1; // Ubah ke -1 jika arah gyro berlawanan dengan accel
+float currentGyroRate = 0.0;
+
+int8_t gyroAxis = 1;  // 1 = GY, 0 = GX
+int8_t gyroSign = -1; // Default -1 untuk menyelaraskan arah rotasi terhadap pitchAcc
 
 // ================= PARAMETER PID & KONTROL =================
 String mode = "MANUAL"; // "MANUAL" atau "BALANCE"
 String currentCmd = "STOP";
 
 float setpoint = 0.0;
-float Kp = 15.0;
+float Kp = 10.0;
 float Ki = 0.0;
-float Kd = 1.2;
+float Kd = 0.08;
 
 float integralErr = 0.0;
 float prevErr = 0.0;
@@ -54,6 +71,39 @@ float turnOffset = 0.0;
 unsigned long lastImuMicros = 0;
 unsigned long lastPidMicros = 0;
 unsigned long lastPrintMillis = 0;
+
+// ================= FUNGSI HARDWARE PWM (LEDC) =================
+void setupMotorPwm() {
+  for (int i = 0; i < 4; i++) {
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && (ESP_ARDUINO_VERSION_MAJOR >= 3)
+    ledcAttach(MOTOR_PINS[i], pwmFreq, PWM_RES);
+    ledcWrite(MOTOR_PINS[i], 0);
+#else
+    ledcSetup(i, pwmFreq, PWM_RES);
+    ledcAttachPin(MOTOR_PINS[i], i);
+    ledcWrite(i, 0);
+#endif
+  }
+}
+
+void applyPwmFrequency() {
+  for (int i = 0; i < 4; i++) {
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && (ESP_ARDUINO_VERSION_MAJOR >= 3)
+    ledcChangeFrequency(MOTOR_PINS[i], pwmFreq, PWM_RES);
+#else
+    ledcSetup(i, pwmFreq, PWM_RES);
+#endif
+  }
+}
+
+void writeMotorPwm(int idx, int duty) {
+  duty = constrain(duty, 0, 255);
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && (ESP_ARDUINO_VERSION_MAJOR >= 3)
+  ledcWrite(MOTOR_PINS[idx], duty);
+#else
+  ledcWrite(idx, duty);
+#endif
+}
 
 // ================= FUNGSI I2C & IMU =================
 void writeMPU(uint8_t reg, uint8_t val) {
@@ -109,6 +159,7 @@ void calibrateMPU() {
     gyroY_offset = (sumGy / (float)validCount) / 131.0;
     pitchAccel_offset = sumPitchAcc / (float)validCount;
     pitchFiltered = 0.0;
+    currentGyroRate = 0.0;
     integralErr = 0.0;
     prevErr = 0.0;
     lastPidOutput = 0.0;
@@ -126,32 +177,58 @@ void updateIMU() {
   if (!readRawMPU(ax, ay, az, gx, gy, gz)) return;
 
   pitchAcc = calcPitchFromAccel(ax, ay, az) - pitchAccel_offset;
-  float gyroRateY = (((float)gy / 131.0) - gyroY_offset) * gyroSign;
 
-  pitchFiltered = 0.95 * (pitchFiltered + gyroRateY * dt) + 0.05 * pitchAcc;
+  float rawGyro = (gyroAxis == 1) ? (float)gy : (float)gx;
+  float gyroOff = (gyroAxis == 1) ? gyroY_offset : gyroX_offset;
+  float gyroRate = ((rawGyro / 131.0) - gyroOff) * gyroSign;
+  currentGyroRate = gyroRate;
+
+  pitchFiltered = 0.95 * (pitchFiltered + gyroRate * dt) + 0.05 * pitchAcc;
 }
 
-// ================= FUNGSI MOTOR =================
-void setMotor(int pinA, int pinB, int speed) {
+// ================= FUNGSI MOTOR + KICK-START =================
+void setMotorChannel(int idxA, int idxB, int speed, int8_t &lastDir, unsigned long &kickEndMs) {
   if (speed == 0) {
-    analogWrite(pinA, 0);
-    analogWrite(pinB, 0);
+    writeMotorPwm(idxA, 0);
+    writeMotorPwm(idxB, 0);
+    lastDir = 0;
+    kickEndMs = 0;
     return;
   }
 
-  int absSpeed = constrain(abs(speed), pwmDeadzone, PWM_MAX_LIMIT);
-  if (speed > 0) {
-    analogWrite(pinA, absSpeed);
-    analogWrite(pinB, 0);
+  int8_t dir = (speed > 0) ? 1 : -1;
+  unsigned long nowMs = millis();
+  int absSpeed;
+
+  if (mode == "BALANCE") {
+    if (dir != lastDir && kickMs > 0 && kickPwm > 0) {
+      kickEndMs = nowMs + (unsigned long)kickMs;
+    }
+    lastDir = dir;
+
+    absSpeed = abs(speed) + pwmDeadzone;
+
+    if (nowMs < kickEndMs && absSpeed < kickPwm) {
+      absSpeed = kickPwm;
+    }
+    absSpeed = constrain(absSpeed, 0, PWM_MAX_LIMIT);
   } else {
-    analogWrite(pinA, 0);
-    analogWrite(pinB, absSpeed);
+    lastDir = dir;
+    absSpeed = constrain(abs(speed), pwmDeadzone, PWM_MAX_LIMIT);
+  }
+
+  if (dir > 0) {
+    writeMotorPwm(idxA, absSpeed);
+    writeMotorPwm(idxB, 0);
+  } else {
+    writeMotorPwm(idxA, 0);
+    writeMotorPwm(idxB, absSpeed);
   }
 }
 
 void driveRobot(int leftSpeed, int rightSpeed) {
-  setMotor(IN1, IN2, leftSpeed * leftDir);
-  setMotor(IN3, IN4, rightSpeed * rightDir);
+  setMotorChannel(0, 1, leftSpeed * leftDir, lastDirL, kickEndL);
+  setMotorChannel(2, 3, rightSpeed * rightDir, lastDirR, kickEndR);
 }
 
 // ================= KONTROL PID BALANCING =================
@@ -173,9 +250,22 @@ void updateBalancingPID() {
   float targetAngle = setpoint + moveOffset;
   float error = targetAngle - pitchFiltered;
 
-  integralErr = constrain(integralErr + error * dt, -80.0, 80.0);
-  float derivative = (error - prevErr) / dt;
+  // Reset integral saat melewati titik nol agar tidak mendorong balik berlebihan
+  if ((error > 0.0 && prevErr < 0.0) || (error < 0.0 && prevErr > 0.0)) {
+    integralErr = 0.0;
+  }
   prevErr = error;
+
+  if (fabs(error) < angleDeadband && fabs(turnOffset) < 1.0) {
+    lastPidOutput = 0.0;
+    driveRobot(0, 0);
+    return;
+  }
+
+  integralErr = constrain(integralErr + error * dt, -40.0, 40.0);
+
+  // Suku D mengerem laju perubahan sudut sebelum melewati titik tegak
+  float derivative = -currentGyroRate;
 
   float output = (Kp * error) + (Ki * integralErr) + (Kd * derivative);
   lastPidOutput = output;
@@ -183,16 +273,13 @@ void updateBalancingPID() {
   int leftCmd = (int)round(output + turnOffset);
   int rightCmd = (int)round(output - turnOffset);
 
-  if (abs(leftCmd) < pwmDeadzone) leftCmd = 0;
-  if (abs(rightCmd) < pwmDeadzone) rightCmd = 0;
-
   leftCmd = constrain(leftCmd, -PWM_MAX_LIMIT, PWM_MAX_LIMIT);
   rightCmd = constrain(rightCmd, -PWM_MAX_LIMIT, PWM_MAX_LIMIT);
 
   driveRobot(leftCmd, rightCmd);
 }
 
-// ================= WEBAPP TUNING LIVE + INVERT MOTOR =================
+// ================= WEBAPP TUNING LIVE + GYRO AXIS/SIGN =================
 const char HTML_PAGE[] PROGMEM = R"rawliteral(
 <!DOCTYPE html>
 <html>
@@ -201,18 +288,21 @@ const char HTML_PAGE[] PROGMEM = R"rawliteral(
   <title>PID Live Tuner</title>
   <style>
     body { font-family: Arial, sans-serif; text-align: center; background: #121212; color: #eee; margin: 0; padding: 12px; }
-    .card { background: #1e1e1e; border-radius: 12px; padding: 12px; margin: 9px auto; max-width: 380px; }
-    .mode-btn { padding: 9px 12px; margin: 3px; border-radius: 8px; border: none; font-weight: bold; background: #444; color: #fff; font-size: 12px; }
+    .card { background: #1e1e1e; border-radius: 12px; padding: 12px; margin: 9px auto; max-width: 390px; }
+    .card-title { font-size: 12px; color: #90caf9; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 6px; font-weight: bold; }
+    .mode-btn { padding: 8px 11px; margin: 3px; border-radius: 8px; border: none; font-weight: bold; background: #444; color: #fff; font-size: 12px; }
     .active { background: #00c853; color: #000; }
     .inv-on { background: #ffab00; color: #000; }
+    .gyro-btn { background: #26a69a; color: #000; }
     .dpad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; max-width: 250px; margin: 8px auto; }
     button.ctrl { padding: 14px 6px; font-size: 14px; font-weight: bold; border: none; border-radius: 10px; background: #2979ff; color: white; touch-action: manipulation; }
     .stop { background: #e53935; }
     .apply-btn { width: 100%; padding: 11px; margin-top: 8px; border: none; border-radius: 8px; background: #00b0ff; color: #000; font-weight: bold; font-size: 14px; }
     .sub-btn { padding: 7px 10px; border: none; border-radius: 7px; background: #ffb300; color: #000; font-weight: bold; font-size: 12px; }
-    .row { display: flex; justify-content: space-between; align-items: center; margin: 6px 0; font-size: 13px; gap: 6px; }
+    .row { display: flex; justify-content: space-between; align-items: center; margin: 6px 0; font-size: 12px; gap: 6px; }
+    .row span { min-width: 74px; text-align: left; }
     input[type=range] { flex: 1; }
-    input[type=number] { width: 72px; padding: 4px; border-radius: 6px; border: 1px solid #555; background: #2c2c2c; color: #fff; }
+    input[type=number] { width: 64px; padding: 4px; border-radius: 6px; border: 1px solid #555; background: #2c2c2c; color: #fff; font-size: 12px; }
     .telemetry { display: flex; justify-content: space-around; font-size: 13px; color: #90caf9; margin-top: 6px; }
   </style>
 </head>
@@ -229,6 +319,10 @@ const char HTML_PAGE[] PROGMEM = R"rawliteral(
     <div style="margin-top:6px;">
       <button id="btnInvL" class="mode-btn" onclick="toggleInv('L')">INV KIRI: NORM</button>
       <button id="btnInvR" class="mode-btn" onclick="toggleInv('R')">INV KANAN: NORM</button>
+    </div>
+    <div style="margin-top:6px;">
+      <button id="btnGaxis" class="mode-btn gyro-btn" onclick="toggleGyroAxis()">GYRO: GY</button>
+      <button id="btnGsign" class="mode-btn gyro-btn" onclick="toggleGyroSign()">SIGN: -1</button>
     </div>
     <div class="telemetry">
       <span>Angle: <b id="tAng">0.00</b>&deg;</span>
@@ -252,17 +346,18 @@ const char HTML_PAGE[] PROGMEM = R"rawliteral(
   </div>
 
   <div class="card">
+    <div class="card-title">Tuning PID &amp; Setpoint</div>
     <div class="row">
       <span>Setpoint</span>
-      <input id="nSp" type="number" step="0.2" value="0.0" oninput="sSp.value=this.value">
-      <input id="sSp" type="range" min="-15" max="15" step="0.2" value="0.0" oninput="nSp.value=this.value; sendPidLive()">
+      <input id="nSp" type="number" step="0.1" value="0.0" oninput="sSp.value=this.value">
+      <input id="sSp" type="range" min="-15" max="15" step="0.1" value="0.0" oninput="nSp.value=this.value; sendPidLive()">
       <button class="sub-btn" onclick="setCurrentAsSetpoint()">SET NOL</button>
     </div>
 
     <div class="row">
       <span>Kp</span>
-      <input id="nKp" type="number" step="0.5" value="15.0" oninput="sKp.value=this.value">
-      <input id="sKp" type="range" min="0" max="80" step="0.5" value="15.0" oninput="nKp.value=this.value; sendPidLive()">
+      <input id="nKp" type="number" step="0.5" value="10.0" oninput="sKp.value=this.value">
+      <input id="sKp" type="range" min="0" max="60" step="0.5" value="10.0" oninput="nKp.value=this.value; sendPidLive()">
     </div>
 
     <div class="row">
@@ -273,23 +368,52 @@ const char HTML_PAGE[] PROGMEM = R"rawliteral(
 
     <div class="row">
       <span>Kd</span>
-      <input id="nKd" type="number" step="0.05" value="1.2" oninput="sKd.value=this.value">
-      <input id="sKd" type="range" min="0" max="10" step="0.05" value="1.2" oninput="nKd.value=this.value; sendPidLive()">
+      <input id="nKd" type="number" step="0.02" value="0.08" oninput="sKd.value=this.value">
+      <input id="sKd" type="range" min="0" max="3" step="0.02" value="0.08" oninput="nKd.value=this.value; sendPidLive()">
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">Motor Response (Kickstart, Freq &amp; Deadband)</div>
+    <div class="row">
+      <span>Deadzone</span>
+      <input id="nDz" type="number" step="1" value="18" oninput="sDz.value=this.value">
+      <input id="sDz" type="range" min="0" max="80" step="1" value="18" oninput="nDz.value=this.value; sendPidLive()">
     </div>
 
     <div class="row">
-      <span>Deadzone</span>
-      <input id="nDz" type="number" step="1" value="50" oninput="sDz.value=this.value">
-      <input id="sDz" type="range" min="0" max="120" step="1" value="50" oninput="nDz.value=this.value; sendPidLive()">
+      <span>Kick PWM</span>
+      <input id="nKpwm" type="number" step="1" value="55" oninput="sKpwm.value=this.value">
+      <input id="sKpwm" type="range" min="0" max="120" step="1" value="55" oninput="nKpwm.value=this.value; sendPidLive()">
     </div>
 
-    <button class="apply-btn" onclick="sendPidLive()">TERAPKAN NILAI (APPLY)</button>
+    <div class="row">
+      <span>Kick (ms)</span>
+      <input id="nKms" type="number" step="2" value="15" oninput="sKms.value=this.value">
+      <input id="sKms" type="range" min="0" max="60" step="2" value="15" oninput="nKms.value=this.value; sendPidLive()">
+    </div>
+
+    <div class="row">
+      <span>Freq PWM</span>
+      <input id="nFreq" type="number" step="10" value="100" oninput="sFreq.value=this.value">
+      <input id="sFreq" type="range" min="50" max="1000" step="10" value="100" oninput="nFreq.value=this.value; sendPidLive()">
+    </div>
+
+    <div class="row">
+      <span>Deadband&deg;</span>
+      <input id="nDb" type="number" step="0.05" value="0.25" oninput="sDb.value=this.value">
+      <input id="sDb" type="range" min="0" max="2.0" step="0.05" value="0.25" oninput="nDb.value=this.value; sendPidLive()">
+    </div>
+
+    <button class="apply-btn" onclick="sendPidLive()">TERAPKAN SEMUA NILAI (APPLY)</button>
   </div>
 
   <script>
     let lastAngle = 0;
     let invL = false;
     let invR = false;
+    let gAxis = 1;  // 1 = GY, 0 = GX
+    let gSign = -1; // -1 atau 1
 
     function setMode(m) {
       document.getElementById('mTxt').innerText = m;
@@ -313,17 +437,33 @@ const char HTML_PAGE[] PROGMEM = R"rawliteral(
       fetch(`/set?invL=${invL ? -1 : 1}&invR=${invR ? -1 : 1}`);
     }
 
+    function toggleGyroAxis() {
+      gAxis = (gAxis === 1) ? 0 : 1;
+      document.getElementById('btnGaxis').innerText = 'GYRO: ' + (gAxis === 1 ? 'GY' : 'GX');
+      fetch(`/set?gaxis=${gAxis}`);
+    }
+
+    function toggleGyroSign() {
+      gSign = (gSign === -1) ? 1 : -1;
+      document.getElementById('btnGsign').innerText = 'SIGN: ' + (gSign > 0 ? '+1' : '-1');
+      fetch(`/set?gsign=${gSign}`);
+    }
+
     function sendCmd(c) {
       fetch('/cmd?dir=' + c);
     }
 
     function sendPidLive() {
-      const sp = document.getElementById('nSp').value;
-      const kp = document.getElementById('nKp').value;
-      const ki = document.getElementById('nKi').value;
-      const kd = document.getElementById('nKd').value;
-      const dz = document.getElementById('nDz').value;
-      fetch(`/set?sp=${sp}&kp=${kp}&ki=${ki}&kd=${kd}&dz=${dz}`);
+      const sp   = document.getElementById('nSp').value;
+      const kp   = document.getElementById('nKp').value;
+      const ki   = document.getElementById('nKi').value;
+      const kd   = document.getElementById('nKd').value;
+      const dz   = document.getElementById('nDz').value;
+      const kpwm = document.getElementById('nKpwm').value;
+      const kms  = document.getElementById('nKms').value;
+      const freq = document.getElementById('nFreq').value;
+      const db   = document.getElementById('nDb').value;
+      fetch(`/set?sp=${sp}&kp=${kp}&ki=${ki}&kd=${kd}&dz=${dz}&kpwm=${kpwm}&kms=${kms}&freq=${freq}&db=${db}`);
     }
 
     function setCurrentAsSetpoint() {
@@ -375,13 +515,27 @@ void handleCmd() {
 }
 
 void handleSet() {
-  if (server.hasArg("dz")) pwmDeadzone = server.arg("dz").toInt();
-  if (server.hasArg("sp")) setpoint = server.arg("sp").toFloat();
-  if (server.hasArg("kp")) Kp = server.arg("kp").toFloat();
-  if (server.hasArg("ki")) Ki = server.arg("ki").toFloat();
-  if (server.hasArg("kd")) Kd = server.arg("kd").toFloat();
-  if (server.hasArg("invL")) leftDir = (server.arg("invL").toInt() < 0) ? -1 : 1;
-  if (server.hasArg("invR")) rightDir = (server.arg("invR").toInt() < 0) ? -1 : 1;
+  if (server.hasArg("dz"))    pwmDeadzone = constrain(server.arg("dz").toInt(), 0, 120);
+  if (server.hasArg("sp"))    setpoint = server.arg("sp").toFloat();
+  if (server.hasArg("kp"))    Kp = server.arg("kp").toFloat();
+  if (server.hasArg("ki"))    Ki = server.arg("ki").toFloat();
+  if (server.hasArg("kd"))    Kd = server.arg("kd").toFloat();
+  if (server.hasArg("kpwm"))  kickPwm = constrain(server.arg("kpwm").toInt(), 0, PWM_MAX_LIMIT);
+  if (server.hasArg("kms"))   kickMs = constrain(server.arg("kms").toInt(), 0, 80);
+  if (server.hasArg("db"))    angleDeadband = constrain(server.arg("db").toFloat(), 0.0f, 3.0f);
+  if (server.hasArg("invL"))  leftDir = (server.arg("invL").toInt() < 0) ? -1 : 1;
+  if (server.hasArg("invR"))  rightDir = (server.arg("invR").toInt() < 0) ? -1 : 1;
+  if (server.hasArg("gaxis")) gyroAxis = (server.arg("gaxis").toInt() == 0) ? 0 : 1;
+  if (server.hasArg("gsign")) gyroSign = (server.arg("gsign").toInt() < 0) ? -1 : 1;
+
+  if (server.hasArg("freq")) {
+    int newFreq = constrain(server.arg("freq").toInt(), 50, 2000);
+    if (newFreq != pwmFreq) {
+      pwmFreq = newFreq;
+      applyPwmFrequency();
+    }
+  }
+
   integralErr = 0.0;
   server.send(200, "text/plain", "OK");
 }
@@ -403,10 +557,7 @@ void setup() {
   Serial.begin(115200);
   delay(1000);
 
-  pinMode(IN1, OUTPUT);
-  pinMode(IN2, OUTPUT);
-  pinMode(IN3, OUTPUT);
-  pinMode(IN4, OUTPUT);
+  setupMotorPwm();
   driveRobot(0, 0);
 
   Wire.begin(SDA_PIN, SCL_PIN);
