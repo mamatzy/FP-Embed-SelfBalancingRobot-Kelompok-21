@@ -1,8 +1,8 @@
-# Self-Balancing Robot — Kelompok [Nomor Kelompok]
+# Self-Balancing Robot — Kelompok 21
 
 ## 1. Identitas Kelompok
 * **Judul Proyek:** Perancangan dan Implementasi *Self-Balancing Robot* Berbasis ESP32 dengan Kendali PID dan *WebApp Remote Control*
-* **Nomor Kelompok:** Kelompok [Isi Nomor Kelompok]
+* **Nomor Kelompok:** Kelompok 21
 * **Anggota Kelompok:**
   1. Aisyah Nuurii W.               — `5024241008`
   2. Rahmat Maulana Ansori          — `5024241011`
@@ -32,42 +32,28 @@ Berikut adalah daftar komponen aktual yang digunakan dalam perancangan prototipe
 | 3 | Motor DC Gearbox | TT Motor Gearbox Kuning (Rasio 1:48, 3V–6V) + Roda | 2 | Milik Mas Rakan | 0 |
 | 4 | Sensor IMU | MPU6050 / MPU6500 (6-DOF Accelerometer & Gyroscope, I2C) | 1 | Shoppee | 35k |
 | 5 | Sumber Daya Utama | 3× Baterai Li-Ion 18650 (3,7V seri $\rightarrow$ 11,1V–12,6V) + Holder 3S | 1 set | Milik Mas Rakan | 0 |
-| 6 | Chassis / Rangka | Rangka 3D Print Custom (Maks. Lebar 20 cm × Tinggi 30 cm) | 1 | Fabrikasi Kelompok | tanya nuuri |
+| 6 | Chassis / Rangka | Rangka 3D Print Custom (Maks. Lebar 20 cm × Tinggi 30 cm) | 1 | - | 0 |
 | 7 | Kabel & Konektor | Kabel Jumper (F-F, M-F), Kabel Serabut Power, Saklar ON/OFF | 1 set | Milik Rahmat | 0 |
-| **Total Biaya Riil** | | | | | **Rp [Total Biaya]** |
+| **Total Biaya Riil** | | | | | **Rp 35.000** |
 
 ---
 
 ## 4. Arsitektur Sistem & Wiring Diagram
 
 ### 4.1 Diagram Blok Sistem
-```text
-+-------------------+       +-----------------------+       +--------------------+
-|  WebApp Remote    | ----> |    Mikrokontroler     | ----> |  Motor Driver      |
-|  (Wi-Fi ESP32 AP) |       |    ESP32 DevKit V1    |       |  L298N (PWM)       |
-+-------------------+       +-----------------------+       +--------------------+
-                                  ^           |                       |
-                                  |           |                       v
-                       +----------+           |             +--------------------+
-                       |                      |             |  2x Motor DC       |
-            +---------------------+           |             |  Gearbox Kuning    |
-            |  Complementary      |           |             +--------------------+
-            |  Filter (Sudut)     |           |                       |
-            +---------------------+           |                       v
-                       ^                      |             +--------------------+
-                       |                      |             |  Gerak Fisik       |
-            +---------------------+           |             |  Robot (Pitch)     |
-            |  Sensor IMU         | <---------+             +--------------------+
-            |  (MPU6050/MPU6500)  |     (I2C: SDA/SCL)
-            +---------------------+
-```
+![diagram blok](assets/diagramblok.png)
 
-### 4.2 Skema Power Management (Pemisah Daya Logika & Motor)
+### 4.2 Diagram Interkoneksi
+![diagram blok](assets/diagraminterkoneksi.png)
+
+### 4.3 Skema Power Management (Pemisah Daya Logika & Motor)
 Untuk mencegah gangguan *noise* elektromagnetik dan penurunan tegangan sesaat (*voltage sag*) yang dapat menyebabkan ESP32 mengalami *brownout* (restart tiba-tiba) saat motor berbalik arah secara cepat, jalur daya dipisahkan sebagai berikut:
 * **Jalur Daya Motor (11,1V–12,6V):** Output langsung dari baterai 3S melewati saklar utama menuju terminal `12V` dan `GND` pada modul driver L298N. Tegangan ke motor kuning dibatasi melalui perangkat lunak (*PWM Clamping* maksimal `165/255`) agar setara dengan tegangan kerja aman motor (~6V).
 * **Jalur Daya Logika (5V & 3,3V):** Output baterai 3S diturunkan menggunakan modul **Step Down Converter 12V ke 5V** untuk menyuplai pin `VIN` (5V) pada ESP32 DevKit V1. Sensor IMU disuplai dari pin `3V3` ESP32. Seluruh jalur `GND` (Baterai, Step Down, L298N, ESP32, dan IMU) terhubung dalam satu titik referensi (*common ground*).
 
-### 4.3 Tabel Pinout Lengkap (ESP32 DevKit V1)
+
+### 4.4 Rangkaian
+![diagraminterkoneksi](assets/rangkaian.jpg)
 Pemilihan pin difokuskan pada satu sisi GPIO yang aman (menghindari *strapping pin* seperti GPIO 12 dan *input-only pin* seperti GPIO 34/35):
 
 | Komponen | Pin Modul | Pin ESP32 DevKit V1 | Keterangan Fungsi |
@@ -81,13 +67,16 @@ Pemilihan pin difokuskan pada satu sisi GPIO yang aman (menghindari *strapping p
 | **Sensor IMU** | `SCL` | `GPIO 14` | Jalur clock serial I2C (`Wire.begin(13, 14)`) |
 | **Sensor IMU** | `VCC` / `GND` | `3V3` / `GND` | Catu daya logika 3,3V dan *common ground* |
 
-### 4.4 Dokumentasi Perakitan & Pengujian Awal Hardware
-Berikut adalah dokumentasi proses penyolderan kabel pada motor DC gearbox kuning serta rangkaian pengujian awal subsistem penggerak (ESP32, Driver L298N, dan Baterai 3S):
+### 4.5 Dokumentasi Perakitan & Pengujian Awal Hardware
+Berikut adalah dokumentasi selama pembuatan 
+- proses penyolderan kabel pada motor DC gearbox kuning serta rangkaian pengujian awal subsistem penggerak (ESP32, Driver L298N, dan Baterai 3S):
 
 | Penyolderan Motor DC Gearbox | Rangkaian Pengetesan Motor DC & WebApp |
 | :---: | :---: |
 | ![Solder Motor DC](assets/solder.jpeg) | ![Rangkaian Pengetesan Motor DC](assets/rangkaian.jpeg) |
 
+- 3d chassis
+![chassis robot](assets/Cs.png)
 ---
 
 ## 5. Implementasi Metode (Inti Teknis)
@@ -127,10 +116,7 @@ Sebelum integrasi IMU dan sasis selesai, dilakukan pengujian subsistem aktuator 
 * **Hasil Uji Gerak WebApp:** Perintah *Maju, Mundur, Belok Kiri, Belok Kanan,* dan *Stop* dari antarmuka web (`192.168.4.1`) merespons secara *real-time* tanpa jeda (*non-blocking*).
 * **Karakterisasi Deadzone Motor:** Ditemukan fenomena histeresis mekanis; saat roda sudah berputar, motor masih dapat bergerak lambat hingga PWM `16` (disertai suara denging frekuensi PWM), namun dari kondisi diam total motor membutuhkan PWM minimal **`50`** untuk melawan gesekan statis awal *gearbox*.
 
-### 6.2 Grafik Serial Plotter (Sudut Raw vs. Filtered) *(Lengkapi Setelah IMU Terpasang)*
-> *[Sisipkan screenshot grafik Serial Plotter dari folder `assets/` di sini, misalnya: `![Grafik Serial Plotter](assets/serial_plotter.png)`]*
-
-### 6.3 Tabel Pengujian Performa di Lintasan *(Lengkapi Setelah Uji Lintasan)*
+### 6.2 Tabel Pengujian Performa di Lintasan *(Lengkapi Setelah Uji Lintasan)*
 
 | Percobaan Ke- | Target / Segmen Lintasan | Jarak Tempuh (m) | Waktu Tempuh (s) | Status (Berhasil / Jatuh) | Keterangan |
 | :---: | :--- | :---: | :---: | :---: | :--- |
