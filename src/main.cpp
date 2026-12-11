@@ -474,7 +474,7 @@ const char HTML_PAGE[] PROGMEM = R"rawliteral(
 
     <div class="row">
       <span>Ki</span>
-      <input id="nKi" type="number" step="0.1" value="20.0" oninput="sKi.value=this.value">
+      <input id="nKi" type="number" step="0.1" value="0.0" oninput="sKi.value=this.value">
       <input id="sKi" type="range" min="0" max="30" step="0.1" value="8.0" oninput="nKi.value=this.value; sendPidLive()">
     </div>
 
