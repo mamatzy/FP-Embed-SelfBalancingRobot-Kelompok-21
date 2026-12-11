@@ -121,8 +121,8 @@ Sebelum integrasi IMU dan sasis selesai, dilakukan pengujian subsistem aktuator 
 | No. | Pengujian | Hasil Pengujian | Keterangan |
 |:---:|---|:---:|---|
 | 1 | Kemampuan berdiri | Berhasil | Robot sudah dapat berdiri, tetapi keseimbangannya belum stabil sepenuhnya. |
-| 2 | Kemampuan bergerak | Belum | Robot sudah dapat bergerak, tetapi belum dapat dijalankan menggunakan kontrol HP. |
-| 3 | Pengujian tambahan (opsional) | [Hasil] | [Catatan hasil pengujian] |
+| 2 | Kemampuan bergerak | Berhasil | Robot sudah dapat bergerak, tetapi belum dapat berjalan lancar. |
+
 
 
 ---
