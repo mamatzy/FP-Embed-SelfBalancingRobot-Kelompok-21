@@ -102,10 +102,10 @@ Untuk menyesuaikan karakteristik motor DC gearbox kuning dengan suplai baterai 3
 * **Kendali Jarak Jauh (Wi-Fi AP WebApp):** ESP32 beroperasi sebagai *Access Point* (`192.168.4.1`) yang melayani halaman web kontrol arah (menggeser nilai *setpoint* sudut untuk maju/mundur serta selisih PWM kiri-kanan untuk berbelok) dan *live tuning* parameter PID.
 
 #### Parameter Akhir Hasil Tuning *(Lengkapi Setelah Uji Coba Penuh)*
-* **Setpoint Sudut Keseimbangan ($\theta_{\text{sp}}$):** `[Isi nilai, misal: -1.5°]`
-* **Konstanta Proporsional ($K_p$):** `[Isi nilai akhir]`
-* **Konstanta Integral ($K_i$):** `[Isi nilai akhir]`
-* **Konstanta Derivatif ($K_d$):** `[Isi nilai akhir]`
+* **Setpoint Sudut Keseimbangan ($\theta_{\text{sp}}$):** `0`
+* **Konstanta Proporsional ($K_p$):** `30.5`
+* **Konstanta Integral ($K_i$):** `0`
+* **Konstanta Derivatif ($K_d$):** `0.75`
 
 ---
 
