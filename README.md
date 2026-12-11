@@ -118,10 +118,10 @@ Sebelum integrasi IMU dan sasis selesai, dilakukan pengujian subsistem aktuator 
 
 ### 6.2 Tabel Pengujian Performa di Lintasan *(Lengkapi Setelah Uji Lintasan)*
 
-No.| Pengujian| Hasil Pengujian| Keterangan
-1| Kemampuan berdiri| [Berhasil]| [berdiri tapi belum lancar]
-2| Kemampuan bergerak| [BBelum]| [Bergerak tetapi masih belum bisa di jalankan lewat kontrol hp]
-3| Pengujian tambahan (opsional)| [Hasil]| [Catatan hasil pengujian]
+|No.| Pengujian| Hasil Pengujian| Keterangan
+|1| Kemampuan berdiri| [Berhasil]| [berdiri tapi belum lancar]
+|2| Kemampuan bergerak| [BBelum]| [Bergerak tetapi masih belum bisa di jalankan lewat kontrol hp]
+|3| Pengujian tambahan (opsional)| [Hasil]| [Catatan hasil pengujian]
 
 
 ---
