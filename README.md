@@ -118,12 +118,11 @@ Sebelum integrasi IMU dan sasis selesai, dilakukan pengujian subsistem aktuator 
 
 ### 6.2 Tabel Pengujian Performa di Lintasan *(Lengkapi Setelah Uji Lintasan)*
 
-| Percobaan Ke- | Target / Segmen Lintasan | Jarak Tempuh (m) | Waktu Tempuh (s) | Status (Berhasil / Jatuh) | Keterangan |
-| :---: | :--- | :---: | :---: | :---: | :--- |
-| 1 | Berdiri di Titik Start | 0,0 | [Isi] | [Berhasil/Jatuh] | [Catatan] |
-| 2 | Menuju Check Point 1 | [Isi] | [Isi] | [Berhasil/Jatuh] | [Catatan] |
-| 3 | Menuju Check Point 2 | [Isi] | [Isi] | [Berhasil/Jatuh] | [Catatan] |
-| 4 | Menuju Check Point 3 (Finish) | [Isi] | [Isi] | [Berhasil/Jatuh] | [Catatan] |
+No.| Pengujian| Hasil Pengujian| Keterangan
+1| Kemampuan berdiri| [Berhasil]| [berdiri tapi belum lancar]
+2| Kemampuan bergerak| [BBelum]| [Bergerak tetapi masih belum bisa di jalankan lewat kontrol hp]
+3| Pengujian tambahan (opsional)| [Hasil]| [Catatan hasil pengujian]
+
 
 ---
 
